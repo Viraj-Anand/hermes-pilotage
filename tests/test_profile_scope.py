@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, projects_db
-
-from test_indicators import DAY, HOUR, home, load_api, store  # noqa: F401 (home is a fixture)
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import projects_db
+from test_indicators import DAY, HOUR, load_api, store
 from test_release import load_cli
 
 TOKENS = {'default': 111, 'alex': 222}

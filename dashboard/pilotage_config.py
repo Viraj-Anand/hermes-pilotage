@@ -1,10 +1,9 @@
 """Read Pilotage settings without exposing credentials; re-read whenever the file changes."""
-from copy import deepcopy
-from datetime import time
 import math
 import os
-import re
 import sys
+from copy import deepcopy
+from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 

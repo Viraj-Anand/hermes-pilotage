@@ -1,28 +1,27 @@
 """Live, storage-free Pilotage view of native Hermes projects and Kanban."""
 import base64
 import binascii
+import hashlib
 import importlib.util
 import json
 import logging
-from functools import lru_cache
-from threading import RLock, Thread
 import os
 import re
-import sys
-import tempfile
-import hashlib
 import secrets
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import time
 import unicodedata
-import subprocess
-import urllib.request
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timezone
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
+from threading import RLock, Thread
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -31,14 +30,16 @@ if __name__ == '__main__':
     import hermes_constants
     sys.path.insert(0, str(Path(hermes_constants.__file__).resolve().parent))
 
-from hermes_constants import get_hermes_home
-from plugins.plugin_storage import plugin_data_dir
-from persistence_assembly import profile_scope, store_location
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
-from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, projects_db
-from hermes_cli.profiles import list_profile_names
 from agent import usage_pricing
+from fastapi import APIRouter, Depends, HTTPException, Query
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import projects_db
+from hermes_cli.profiles import list_profile_names
+from hermes_constants import get_hermes_home
+from persistence_assembly import profile_scope, store_location
+from plugins.plugin_storage import plugin_data_dir
+from pydantic import BaseModel, Field
 
 try:
     from hermes_cli import kanban_db_dispatch as dispatch
@@ -51,13 +52,14 @@ except ImportError:
 try:
     from hermes_cli.config import load_config_readonly
 except ImportError:
-    load_config_readonly = lambda: {}
+    load_config_readonly = dict
 try:
     from hermes_cli.profiles import get_profile_dir
 except ImportError:
     get_profile_dir = lambda name: None
 try:
-    from hermes_cli import config as config_module, config_store
+    from hermes_cli import config as config_module
+    from hermes_cli import config_store  # noqa: F401 (handed to pilotage_queue below, by name)
 except ImportError:
     pass
 
@@ -67,16 +69,23 @@ for _name, _module in list(sys.modules.items()):
     if _name.startswith('pilotage_') and _name != __name__ and Path(getattr(_module, '__file__', None) or '/').parent == _here:
         del sys.modules[_name]
 sys.path.insert(0, str(_here))
-import pilotage_lock
-import pilotage_config
-from pilotage_config import load_config, queue_view, timezone_name, state_dir, communications_dir
-import pilotage_indicators
-import pilotage_queue
-import pilotage_models
-import pilotage_load
 import pilotage_block
-import pilotage_store
+import pilotage_config
+import pilotage_indicators
+import pilotage_load
+import pilotage_lock
+import pilotage_models
+import pilotage_queue
 import pilotage_release
+import pilotage_store
+from pilotage_config import (
+    communications_dir,
+    load_config,
+    queue_view,
+    state_dir,
+    timezone_name,
+)
+
 pilotage_config.host_home = get_hermes_home
 pilotage_config.host_data_dir = lambda: plugin_data_dir('pilotage')
 pilotage_indicators.store_path = lambda home: store_location(profile_scope(home=home))
@@ -85,7 +94,12 @@ pilotage_block.kanban_home = lambda: kb.kanban_home()
 
 
 def _write_kanban(values, expected):
-    from hermes_cli.config import atomic_config_replace, get_config_path, is_managed, user_config_edit
+    from hermes_cli.config import (
+        atomic_config_replace,
+        get_config_path,
+        is_managed,
+        user_config_edit,
+    )
     from hermes_cli.config_store import check_key_write_locks
     path = get_config_path()
     if is_managed():
@@ -93,7 +107,7 @@ def _write_kanban(values, expected):
     with user_config_edit(path) as doc:
         kanban = doc.get('kanban', {})
         if not isinstance(kanban, dict):
-            raise ValueError('its kanban configuration is not a mapping')
+            raise ValueError('its kanban configuration is not a mapping')  # noqa: TRY004 (callers expect ValueError)
         if any(kanban.get(key) != value for key, value in expected.items()):
             return False
         check_key_write_locks(path.parent, sets=[f'kanban.{k}' for k, v in values.items() if v is not None],
@@ -120,8 +134,8 @@ for _dependency in ('config_module', 'config_store'):
         setattr(pilotage_queue, _dependency, globals()[_dependency])
 pilotage_models.kb = kb
 pilotage_indicators.get_pricing_entry = lambda *args, **kwargs: usage_pricing.get_pricing_entry(*args, **kwargs)
-from pilotage_urls import authenticated_open, fetch, legal_url, web_url
 from agent.secret_scope import get_secret
+from pilotage_urls import authenticated_open, fetch, legal_url, web_url
 
 router = APIRouter()
 
@@ -129,6 +143,7 @@ def config():
     return load_config()[0]
 
 from pilotage_messages import MESSAGES
+
 
 def t(key, **kw):
     return MESSAGES.get(config()['language'], {}).get(key, MESSAGES['en'].get(key, key)).format(**kw)
@@ -156,7 +171,7 @@ def config_endpoint():
 OPEN = {'running', 'ready', 'todo', 'review', 'blocked', 'triage'}
 
 
-IDS = re.compile(r'\bt_[0-9a-f]{6,}\b|\b(?:dpl|prj)_\w+\b|\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]+\b', re.I)
+IDS = re.compile(r'\bt_[0-9a-f]{6,}\b|\b(?:dpl|prj)_\w+\b|\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]+\b', re.IGNORECASE)
 
 
 def readable(text):
@@ -212,7 +227,7 @@ def event_map(conn, kind):
 
 def line(body, label):
     for s in (body or '').splitlines():
-        match = re.match(r'^\s*\*\*' + label + r'[^:]*?(?:\*\*)?:\s*(?:\*\*)?\s*(.*)', s, re.I)
+        match = re.match(r'^\s*\*\*' + label + r'[^:]*?(?:\*\*)?:\s*(?:\*\*)?\s*(.*)', s, re.IGNORECASE)
         if match:
             return match.group(1).strip()
     return ''
@@ -220,7 +235,7 @@ def line(body, label):
 
 def essential(title):
     """What tells a card apart from its neighbours: its title, without the tail every try card shares."""
-    return re.sub(r'[\s,;:—-]*(?:(?:(?:et|puis)\s+)?dire oui ou quoi changer|(?:(?:and|then)\s+)?say yes or what to change)\W*$', '', readable(title), flags=re.I) or readable(title)
+    return re.sub(r'[\s,;:—-]*(?:(?:(?:et|puis)\s+)?dire oui ou quoi changer|(?:(?:and|then)\s+)?say yes or what to change)\W*$', '', readable(title), flags=re.IGNORECASE) or readable(title)
 
 
 NOT_ON_OWNER = ('dependency', 'transient', 'capability')
@@ -555,10 +570,10 @@ def overview(done_days: Annotated[int, Query(ge=1, le=365)] = 7, since: Annotate
 
 # Delivery metrics (docs/pilotage.md, « La bande des quatre chiffres »). Every rule is a
 # constant here so another installation can redefine what a question, a try or an approval is.
-QUESTION_TITLE = re.compile(r'^\s*(?:(?:Dire|Regarder|Valider|Essayer|[ÉE]couter|Tester|Choisir|D[ée]cider|R[ée]pondre|Say|Look at|Watch|Review|Validate|Try|Listen|Test|Choose|Decide|Answer)\b|Lancer «)', re.I)
-TRY_TITLE = re.compile(r'quoi changer|what to change|^\s*(?:Regarder|Essayer|[ÉE]couter|Revoir|Lancer «|Faire d[ée]filer)\b.*\bdire\b', re.I)
-APPROVAL = re.compile(r"^\W*(?:oui|ok|okay|d'accord|nickel|c'est nickel|parfait|top|super|go|valid[ée]e?|je valide|ça me va|c'est bon|on garde|yes|lgtm|approved|looks good)\b", re.I)
-RESERVE = re.compile(r'\b(?:mais|par contre|sauf|cependant|sauf que|en revanche|à part|but|except|however)\b', re.I)
+QUESTION_TITLE = re.compile(r'^\s*(?:(?:Dire|Regarder|Valider|Essayer|[ÉE]couter|Tester|Choisir|D[ée]cider|R[ée]pondre|Say|Look at|Watch|Review|Validate|Try|Listen|Test|Choose|Decide|Answer)\b|Lancer «)', re.IGNORECASE)
+TRY_TITLE = re.compile(r'quoi changer|what to change|^\s*(?:Regarder|Essayer|[ÉE]couter|Revoir|Lancer «|Faire d[ée]filer)\b.*\bdire\b', re.IGNORECASE)
+APPROVAL = re.compile(r"^\W*(?:oui|ok|okay|d'accord|nickel|c'est nickel|parfait|top|super|go|valid[ée]e?|je valide|ça me va|c'est bon|on garde|yes|lgtm|approved|looks good)\b", re.IGNORECASE)
+RESERVE = re.compile(r'\b(?:mais|par contre|sauf|cependant|sauf que|en revanche|à part|but|except|however)\b', re.IGNORECASE)
 HUMAN_BLOCK_END = ('unblocked', 'completed', 'archived', 'claimed', 'specified', 'promoted', 'promoted_manual')
 METRIC_DAYS = (1, 7, 14, 30)
 CURVE_DAYS = 14
@@ -587,8 +602,8 @@ def human_waits(conn):
     """Owner-wait spans, excluding dependency, transient and capability blocks.
     Cards created blocked are included; end is None while still waiting."""
     spans, open_ = [], {}
-    for r in conn.execute("SELECT task_id, kind, payload, created_at FROM task_events WHERE kind IN ('blocked',%s) ORDER BY id"
-                          % ','.join('?' * len(HUMAN_BLOCK_END)), HUMAN_BLOCK_END):
+    for r in conn.execute(f"SELECT task_id, kind, payload, created_at FROM task_events WHERE kind IN ('blocked',{','.join('?' * len(HUMAN_BLOCK_END))}) ORDER BY id",
+                          HUMAN_BLOCK_END):
         tid = r['task_id']
         if r['kind'] == 'blocked':
             try:
@@ -977,8 +992,8 @@ def release_card(p, state, sha, branch, stable, number, remark=None, deliverable
     require_card_project(p)
     folder, profile = primary_folder(p), pilotage_config.profile_name(get_hermes_home())
     base = pilotage_release.released(state, stable)
-    values = dict(folder=folder, sha=sha[:12], branch=branch, slug=p.slug, profile=profile,
-                  base=base[:12] if base else '', range=f'{base[:12]}..{sha[:12]}' if base else f'-30 {sha[:12]}')
+    values = {'folder': folder, 'sha': sha[:12], 'branch': branch, 'slug': p.slug, 'profile': profile,
+              'base': base[:12] if base else '', 'range': f'{base[:12]}..{sha[:12]}' if base else f'-30 {sha[:12]}'}
     parts = [_tr('release_card_body', log_language=_tr('release_language_' + notes_language(state)), **values)]
     if base:
         parts.append(_tr('release_card_base', **values))
@@ -1038,11 +1053,11 @@ def release_deliverables(slug: str):
     try:
         entries = pilotage_release.release_config(folder, sha).get('deliverables', {})
         if not isinstance(entries, dict):
-            raise ValueError('invalid deliverables')
+            raise ValueError('invalid deliverables')  # noqa: TRY004 (caught below)
         for name, value in entries.items():
             pilotage_release.scope('', name)
             if not isinstance(value, dict):
-                raise ValueError('invalid deliverable')
+                raise ValueError('invalid deliverable')  # noqa: TRY004 (caught below)
         return {'deliverables': list(entries)}
     except (pilotage_release.ReleaseError, OSError, ValueError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, str(exc)) from None
@@ -1230,8 +1245,9 @@ def release_back(slug: str, b: ReleaseBack, deliverable: str | None = Query(defa
                 try:
                     pilotage_release.back(directory, slug, b.version, b.again, locked=True, deliverable=deliverable)
                 except (OSError, ValueError) as exc:
-                    pilotage_release.update(pilotage_release.scope(directory, deliverable), slug, lambda s: s.update(returning=None, last={'kind': 'back_failed', 'to': b.version,
-                        'error': getattr(exc, 'key', 'unreachable'), 'error_args': getattr(exc, 'params', {}), 'detail': getattr(exc, 'detail', str(exc))}))
+                    failed = {'kind': 'back_failed', 'to': b.version, 'error': getattr(exc, 'key', 'unreachable'),
+                              'error_args': getattr(exc, 'params', {}), 'detail': getattr(exc, 'detail', str(exc))}
+                    pilotage_release.update(pilotage_release.scope(directory, deliverable), slug, lambda s: s.update(returning=None, last=failed))
                 finally:
                     held.__exit__(None, None, None)
             Thread(target=run, daemon=True).start()
@@ -1602,7 +1618,7 @@ def transcribe(b: Recording):
             command = config()['requests']['transcribe_command']
             if command:
                 try:
-                    completed = subprocess.run([*command, str(recording)], capture_output=True, encoding='utf-8', errors='replace', timeout=170)
+                    completed = subprocess.run([*command, str(recording)], capture_output=True, encoding='utf-8', errors='replace', timeout=170, check=False)
                     if completed.returncode == 0:
                         return {'text': completed.stdout.strip()}
                     logging.getLogger(__name__).warning('Transcription command failed (exit %s): %s', completed.returncode, completed.stderr[-2000:])
@@ -1648,7 +1664,7 @@ def git_show(path, filename):
         return None
     for ref in ('origin/main', 'origin/master', 'HEAD'):
         try:
-            r = subprocess.run(['git', '-C', str(path), 'show', f'{ref}:{filename}'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20)
+            r = subprocess.run(['git', '-C', str(path), 'show', f'{ref}:{filename}'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20, check=False)
             if r.returncode == 0:
                 return r.stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -1658,13 +1674,13 @@ def git_show(path, filename):
 
 def objective_paragraphs(readme):
     """The README's ``## Objective``/``## Objectif`` section as cleaned paragraphs (list items apart)."""
-    match = re.search(r'^## (?:Objective|Objectif)\s*$(.*?)(?=^## |\Z)', readme or '', re.M | re.S)
+    match = re.search(r'^## (?:Objective|Objectif)\s*$(.*?)(?=^## |\Z)', readme or '', re.MULTILINE | re.DOTALL)
     if not match:
         return []
     paras, cur = [], []
     for raw in match.group(1).splitlines():
         s = raw.strip()
-        if s.startswith('```') or s.startswith('#'):
+        if s.startswith(('```', '#')):
             break
         item = re.match(r'^(?:[-*+]|\d+[.)])\s+', s)
         if (not s or item) and cur:
@@ -1692,7 +1708,7 @@ def project_goal(readme):
 
 
 def launch_mode(readme):
-    match = re.search(r'^## Lancement\s*$(.*?)(?=^## |\Z)', readme or '', re.M | re.S)
+    match = re.search(r'^## Lancement\s*$(.*?)(?=^## |\Z)', readme or '', re.MULTILINE | re.DOTALL)
     lines = [s.strip() for s in match.group(1).splitlines() if s.strip()] if match else []
     if not lines: return None
     first = lines[0]
@@ -1716,7 +1732,7 @@ def cf_request(token, path, body=None):
 
 def d1_query(token, database, sql, params=()):
     # Manifest queries are read-only even when a repository contains a bad manifest.
-    if not re.match(r'^\s*select\b', sql, re.I) or ';' in sql.rstrip().rstrip(';'):
+    if not re.match(r'^\s*select\b', sql, re.IGNORECASE) or ';' in sql.rstrip().rstrip(';'):
         raise ValueError('query not permitted')
     data = cf_request(token, f"/accounts/{config()['products']['cloudflare']['account_id']}/d1/database/{database}/query", {'sql':sql, 'params':list(params)})
     if not data['result'][0].get('success', True):
@@ -1729,12 +1745,12 @@ def database_names(token):
 
 
 def site_tag(url):
-    m = re.search(r'siteTag~in=([0-9a-f]{32})', url or '', re.I)
+    m = re.search(r'siteTag~in=([0-9a-f]{32})', url or '', re.IGNORECASE)
     return m.group(1) if m else None
 
 
 def wa_query(token, tag, start, end):
-    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    iso = lambda t: datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
     data = cf_request(token, '/graphql', {'query':WA_QUERY, 'variables':{'a':config()['products']['cloudflare']['account_id'], 's':tag, 'f':iso(start), 'u':iso(end), 'pf':iso(start-WEEK)}})
     account = data['data']['viewer']['accounts'][0]
     return {'week':sum(x['sum']['visits'] for x in account['now']), 'before':sum(x['sum']['visits'] for x in account['before']), 'source':'Cloudflare Web Analytics'}
@@ -1743,7 +1759,7 @@ def wa_query(token, tag, start, end):
 def http_fetch(url):
     try:
         return fetch(url)
-    except Exception:
+    except Exception:  # noqa: BLE001 (any failure means the site did not answer)
         return None, '', {}
 
 
@@ -1809,7 +1825,7 @@ def project_cards(projects, project):
 def safely(fn, default=None):
     try:
         return fn()
-    except Exception:
+    except Exception:  # noqa: BLE001 (one failing source must not hide the others)
         return default
 
 
@@ -1857,7 +1873,7 @@ def _products_data():
             week, before = r.get('week') or 0, r.get('before') or 0
             u['week'] += week; u['before'] += before; u['recent'] += r.get('recent') or 0
             if week or before:
-                item = dict(event=r['event'], week=week, before=before)
+                item = {'event': r['event'], 'week': week, 'before': before}
                 if r.get('code') is not None: item.update(code=r['code'], label=r['label'])
                 u['events'].append(item)
         for u in usages.values(): u['events'].sort(key=lambda e:(-e['week'], -e['before']))
@@ -1892,12 +1908,12 @@ def _products_data():
             p, m, row = entry['native'], entry['manifest'] or {}, entry['row'] or {}
             slug = p.slug if p else row['slug']; feedback_slug = m.get('feedback') or row.get('slug')
             def batch(data, by, source):
-                if data is None or not feedback_slug: return missing(_tr('missing_data'))
-                r = by.get(feedback_slug, {})
+                if data is None or not feedback_slug: return missing(_tr('missing_data'))  # noqa: B023 (called in this turn)
+                r = by.get(feedback_slug, {})  # noqa: B023 (called in this turn)
                 return {'week':r.get('week',0) or 0, 'before':r.get('before',0) or 0, 'source':source}
             kpis = {'visites': jobs[(key,'wa')].result() or missing(_tr('aspect_text_61')) if (key,'wa') in jobs else missing(_tr('aspect_text_62')),
                     'actions':batch(usage,usages,config()['products']['feedback']['name']),
-                    'inscrits':dict(week=interests[feedback_slug]['week'] or 0, before=interests[feedback_slug]['before'] or 0, total=interests[feedback_slug]['total'], source=_tr('aspect_text_65') + config()['products']['feedback']['name']) if feedback_slug in interests else missing(_tr('aspect_text_63')),
+                    'inscrits':{'week': interests[feedback_slug]['week'] or 0, 'before': interests[feedback_slug]['before'] or 0, 'total': interests[feedback_slug]['total'], 'source': _tr('aspect_text_65') + config()['products']['feedback']['name']} if feedback_slug in interests else missing(_tr('aspect_text_63')),
                     'prospects':missing(_tr('aspect_text_64')), 'retours':batch(feedback,fbs,config()['products']['feedback']['name'])}
             if 'missing' not in kpis['actions']:
                 kpis['actions']['events'] = usages.get(feedback_slug, {}).get('events', [])
@@ -1912,13 +1928,13 @@ def _products_data():
             # label and source, never a bare number.
             feedback_name = config()['products']['feedback']['name']
             defaults = {'visites':_tr('source_wa'), 'actions':feedback_name, 'inscrits':feedback_name, 'prospects':_tr('source_crm'), 'retours':feedback_name}
-            for k in kpis:
+            for k, kpi in kpis.items():
                 spec = (m.get('kpis') or {}).get(k) if (key,k) in jobs else None
                 if isinstance(spec, dict):
-                    source = kpis[k].get('source') or str(spec.get('d1') or 'pilotage.json')
-                    kpis[k]['about'] = {'counts':spec.get('description') or None, 'source':source}
+                    source = kpi.get('source') or str(spec.get('d1') or 'pilotage.json')
+                    kpi['about'] = {'counts':spec.get('description') or None, 'source':source}
                 else:
-                    kpis[k]['about'] = {'counts':_tr('counts_' + k), 'source':defaults[k]}
+                    kpi['about'] = {'counts':_tr('counts_' + k), 'source':defaults[k]}
             readme = jobs[(key,'readme')].result()
             entry['product'] = {'slug':slug,'name':p.name if p else row['name'],'project':p.slug if p else None,'site':web_url(m.get('site')) or web_url(row.get('site_url')), 'objective':objective(readme), 'mode':launch_mode(readme), 'kpis':kpis}
             entry['revenus'] = jobs[(key,'revenus')].result() if (key,'revenus') in jobs else None
@@ -2022,7 +2038,7 @@ def set_discarded(post_id, value):
 
 def due_time(post):
     try:
-        dt = datetime.fromisoformat(post.get('due_at', '').replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(post.get('due_at', ''))
         return dt.timestamp() if dt.tzinfo else None
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
@@ -2130,7 +2146,7 @@ def products():
 def remote_url(p):
     if not p or not p.primary_path: return None
     try:
-        r = subprocess.run(['git','-C',str(p.primary_path),'remote','get-url','origin'],capture_output=True,text=True, encoding='utf-8', errors='replace',timeout=5)
+        r = subprocess.run(['git','-C',str(p.primary_path),'remote','get-url','origin'],capture_output=True,text=True, encoding='utf-8', errors='replace',timeout=5, check=False)
         url = r.stdout.strip() if r.returncode == 0 else ''
         url = re.sub(r'^git@github\.com:', 'https://github.com/', url)
         url = re.sub(r'^ssh://git@github\.com/', 'https://github.com/', url)
@@ -2159,7 +2175,7 @@ def de(name):
 
 def when_text(ts):
     try:
-        return datetime.fromisoformat(str(ts).replace('Z', '+00:00')).astimezone(local_zone()).strftime('%d/%m %H h %M' if config()['language'] == 'fr' else '%d/%m %H:%M')
+        return datetime.fromisoformat(str(ts)).astimezone(local_zone()).strftime('%d/%m %H h %M' if config()['language'] == 'fr' else '%d/%m %H:%M')
     except (TypeError, ValueError):
         return '—'
 
@@ -2185,10 +2201,10 @@ def crm_card():
 
 
 def referrers(token, tag, start, end):
-    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    iso = lambda t: datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
     query = '''query($a:String!,$s:String!,$f:Time!,$u:Time!){viewer{accounts(filter:{accountTag:$a}){rumPageloadEventsAdaptiveGroups(limit:5,orderBy:[sum_visits_DESC],filter:{siteTag:$s,datetime_geq:$f,datetime_lt:$u}){sum{visits} dimensions{refererHost}}}}}'''
     data = cf_request(token, '/graphql', {'query':query,'variables':{'a':config()['products']['cloudflare']['account_id'],'s':tag,'f':iso(start),'u':iso(end)}})
-    return [dict(label=x['dimensions']['refererHost'],value=x['sum']['visits']) for x in data['data']['viewer']['accounts'][0]['rumPageloadEventsAdaptiveGroups'] if x['dimensions']['refererHost']][:3]
+    return [{'label': x['dimensions']['refererHost'],'value': x['sum']['visits']} for x in data['data']['viewer']['accounts'][0]['rumPageloadEventsAdaptiveGroups'] if x['dimensions']['refererHost']][:3]
 
 
 def aspects(entry, cards, endpoints, home, paths, extra, urls, crm):
@@ -2197,7 +2213,7 @@ def aspects(entry, cards, endpoints, home, paths, extra, urls, crm):
     k = p['kpis']; all_cards = list(cards)
     reasons = {}
     def aspect_card(board, task):
-        item = dict(board=board, task_id=task.id, title=readable(task.title), status=task.status)
+        item = {'board': board, 'task_id': task.id, 'title': readable(task.title), 'status': task.status}
         if task.status == 'blocked':
             if board not in reasons:
                 path = kb.kanban_home() / 'kanban.db' if board == 'default' else kb.board_dir(board) / 'kanban.db'
@@ -2209,7 +2225,7 @@ def aspects(entry, cards, endpoints, home, paths, extra, urls, crm):
         return item
     if crm and not any(b == crm[0] and t.id == crm[1].id for b,t in all_cards): all_cards.append(crm)
     beacon = any(x in html.lower() for x in ('cloudflareinsights.com/beacon','/_vercel/insights','posthog'))
-    widget = bool(entry['feedback_slug'] and re.search(r'data-project\s*=\s*["\']'+re.escape(entry['feedback_slug'])+r'["\']',html,re.I))
+    widget = bool(entry['feedback_slug'] and re.search(r'data-project\s*=\s*["\']'+re.escape(entry['feedback_slug'])+r'["\']',html,re.IGNORECASE))
     endpoint = next((e for e in endpoints if m.get('gatus') and e.get('key') == m['gatus']),None)
     if not endpoint: endpoint = next((e for e in endpoints if norm(p['name']) and norm(p['name']) in norm(e.get('name'))),None)
     results = endpoint.get('results',[]) if endpoint else []
@@ -2224,12 +2240,12 @@ def aspects(entry, cards, endpoints, home, paths, extra, urls, crm):
         done = sorted((x for x in matches if x[1].status == 'done'),key=lambda x:activity(x[1]),reverse=True)
         display = (opened + done[:2])[:5]
         checks=[]; numbers=[]; links=[]
-        def check(label, ok, detail=''): checks.append(dict(label=label,ok=ok,detail=detail))
+        def check(label, ok, detail=''): checks.append({'label':label,'ok':ok,'detail':detail})  # noqa: B023 (called in this turn)
         def addlink(label,url):
             url = web_url(url)
-            if url: links.append(dict(label=label,url=url))
+            if url: links.append({'label':label,'url':url})  # noqa: B023 (called in this turn)
         def metric(label, metric):
-            numbers.append(dict(label=metric.get('label') or label,value=metric.get('week','—'),**({'before':metric['before']} if 'before' in metric else {})))
+            numbers.append({'label':metric.get('label') or label,'value':metric.get('week','—'),**({'before':metric['before']} if 'before' in metric else {})})  # noqa: B023 (called in this turn)
         def cardcheck(label, selected):
             finished = next((t for _,t in selected if t.status == 'done'),None)
             pending = next((t for _,t in selected if t.status in OPEN | {'scheduled'}),None)
@@ -2248,22 +2264,22 @@ def aspects(entry, cards, endpoints, home, paths, extra, urls, crm):
         elif key == 'usage':
             metric(_tr('aspect_text_13'),k['actions']); check(_tr('aspect_text_14'),beacon); check(_tr('aspect_text_15'),entry['usage_recent']); state='ok' if entry['usage_recent'] else 'manque'; summary=plural(k['actions'].get('week',0),_tr('aspect_text_16'))+_tr('aspect_text_17') if entry['usage_recent'] else _tr('aspect_text_18') if entry['usage_recent'] is False else _tr('aspect_text_19'); addlink(_tr('aspect_text_20'),config()['products']['feedback']['admin_url']); addlink('Analytics',urls.get('analytics'))
         elif key == 'retours':
-            metric(_tr('aspect_text_20'),k['retours']); numbers.append(dict(label=_tr('aspect_text_21'),value=extra.get('feedback','—'))); check(_tr('aspect_text_22'),widget); check(_tr('aspect_text_23') + config()['products']['feedback']['name'],bool(row)); check(_tr('aspect_text_24'),bool(row)); state='ok' if widget and row else 'encours' if widget or row else 'manque'; summary=plural(k['retours'].get('week',0),_tr('aspect_text_25'))+_tr('feedback_summary_tail', count=extra.get('feedback','—'))+('' if widget else _tr('aspect_text_28')); addlink(_tr('aspect_text_20'),config()['products']['feedback']['admin_url'])
+            metric(_tr('aspect_text_20'),k['retours']); numbers.append({'label': _tr('aspect_text_21'),'value': extra.get('feedback','—')}); check(_tr('aspect_text_22'),widget); check(_tr('aspect_text_23') + config()['products']['feedback']['name'],bool(row)); check(_tr('aspect_text_24'),bool(row)); state='ok' if widget and row else 'encours' if widget or row else 'manque'; summary=plural(k['retours'].get('week',0),_tr('aspect_text_25'))+_tr('feedback_summary_tail', count=extra.get('feedback','—'))+('' if widget else _tr('aspect_text_28')); addlink(_tr('aspect_text_20'),config()['products']['feedback']['admin_url'])
         elif key == 'prospects':
-            confirmed=extra.get('interest') or {}; numbers.append(dict(label=_tr('aspect_text_29'),value=confirmed.get('total','—'))); numbers.append(dict(label=_tr('aspect_text_30'),value=confirmed.get('week') or 0 if confirmed else '—')); numbers.extend(extra.get('utm') or []); check(_tr('aspect_text_31'),bool(confirmed['any']) if 'any' in confirmed else None); check(_tr('aspect_text_32'),crm[1].status == 'done' if crm else False); state='ok' if crm and crm[1].status == 'done' and (confirmed.get('total') or 0) else 'encours' if (confirmed.get('total') or 0) or opened else 'manque'; summary=plural(confirmed.get('total',0) or 0,_tr('aspect_text_33'))+('en' if (confirmed.get('total') or 0) > 1 and config()['language'] == 'de' else '')+_tr('aspect_text_34')+('s' if (confirmed.get('total') or 0) > 1 and config()['language'] == 'fr' else '')+_tr('aspect_text_35')+(status_label(crm[1].status) if crm else _tr('aspect_text_36'))+'.'; addlink('CRM',config()['products']['crm']['url']); addlink(_tr('aspect_text_20'),config()['products']['feedback']['admin_url'])
+            confirmed=extra.get('interest') or {}; numbers.append({'label': _tr('aspect_text_29'),'value': confirmed.get('total','—')}); numbers.append({'label': _tr('aspect_text_30'),'value': confirmed.get('week') or 0 if confirmed else '—'}); numbers.extend(extra.get('utm') or []); check(_tr('aspect_text_31'),bool(confirmed['any']) if 'any' in confirmed else None); check(_tr('aspect_text_32'),crm[1].status == 'done' if crm else False); state='ok' if crm and crm[1].status == 'done' and (confirmed.get('total') or 0) else 'encours' if (confirmed.get('total') or 0) or opened else 'manque'; summary=plural(confirmed.get('total',0) or 0,_tr('aspect_text_33'))+('en' if (confirmed.get('total') or 0) > 1 and config()['language'] == 'de' else '')+_tr('aspect_text_34')+('s' if (confirmed.get('total') or 0) > 1 and config()['language'] == 'fr' else '')+_tr('aspect_text_35')+(status_label(crm[1].status) if crm else _tr('aspect_text_36'))+'.'; addlink('CRM',config()['products']['crm']['url']); addlink(_tr('aspect_text_20'),config()['products']['feedback']['admin_url'])
         elif key == 'securite':
             audits=[x for x in matches if x[1].assignee == 'reviewer' or re.search(r'audit|securite|security',norm(x[1].title))]; cardcheck(_tr('aspect_text_37'),audits)
             for path in m.get('legal') or []: check(path,paths.get(path) == 200)
             check(_tr('aspect_text_38'),bool(headers.get('content-security-policy'))); check(_tr('aspect_text_39'),bool(headers.get('strict-transport-security')))
             state='ok' if any(t.status == 'done' for _,t in audits) and all(paths.get(path) == 200 for path in m.get('legal') or []) else 'encours' if any(t.status in OPEN | {'scheduled'} for _,t in audits) or any(paths.get(path) == 200 for path in m.get('legal') or []) else 'manque'; fails=[path for path in m.get('legal') or [] if paths.get(path) != 200]; audit_done=any(t.status == 'done' for _,t in audits); summary=(_tr('aspect_text_40') if audit_done else _tr('aspect_text_41') if any(t.status in OPEN | {'scheduled'} for _,t in audits) else _tr('aspect_text_42'))+(_tr('legal_errors', pages=', '.join(fails)) if fails else _tr('aspect_text_44') if m.get('legal') else _tr('aspect_text_45'))+('' if headers.get('strict-transport-security') else _tr('aspect_text_46'))+'.'; addlink(_tr('aspect_text_47'),urls.get('repo'))
         elif key == 'supervision':
-            if results: numbers.append(dict(label=_tr('aspect_text_48'),value=f"{round(100*sum(bool(x.get('success')) for x in results)/len(results))} %"))
-            numbers.append(dict(label=_tr('aspect_text_49'),value=when_text(latest.get('timestamp')) if latest else '—')); check(_tr('aspect_text_50'),bool(latest and latest.get('success'))); cardcheck(_tr('aspect_text_51'),[(b,t) for b,t in matches if re.search(r'sauvegarde|backup',norm(t.title))]); state='ok' if latest and latest.get('success') else 'encours' if endpoint else 'manque'; summary=_tr('aspect_text_52') if state == 'ok' else _tr('aspect_text_53') if endpoint else _tr('aspect_text_54') if config()['products']['gatus']['url'] else _tr('aspect_text_55'); addlink('Gatus',config()['products']['gatus']['url']); addlink('Logs',urls.get('logs'))
+            if results: numbers.append({'label': _tr('aspect_text_48'),'value': f"{round(100*sum(bool(x.get('success')) for x in results)/len(results))} %"})
+            numbers.append({'label': _tr('aspect_text_49'),'value': when_text(latest.get('timestamp')) if latest else '—'}); check(_tr('aspect_text_50'),bool(latest and latest.get('success'))); cardcheck(_tr('aspect_text_51'),[(b,t) for b,t in matches if re.search(r'sauvegarde|backup',norm(t.title))]); state='ok' if latest and latest.get('success') else 'encours' if endpoint else 'manque'; summary=_tr('aspect_text_52') if state == 'ok' else _tr('aspect_text_53') if endpoint else _tr('aspect_text_54') if config()['products']['gatus']['url'] else _tr('aspect_text_55'); addlink('Gatus',config()['products']['gatus']['url']); addlink('Logs',urls.get('logs'))
         else:
             revenue=entry.get('revenus');
             if revenue: metric(_tr('aspect_text_56'),revenue)
             state='ok' if revenue and (revenue.get('total') or 0)>0 else 'encours' if opened else 'na' if not revenue and not matches else 'manque'; summary=_tr('aspect_text_57') if state == 'na' else _tr('aspect_text_58') if state == 'ok' else _tr('aspect_text_59'); addlink(_tr('aspect_text_60'),(m.get('links') or {}).get('payments'))
-        item = dict(key=key,label=label,state=state,summary=summary,numbers=numbers,checks=checks,cards=[aspect_card(b,t) for b,t in display],links=links,create={'title':title,'assignee':assignee} if not opened and state != 'ok' and entry['native'] else None)
+        item = {'key': key,'label': label,'state': state,'summary': summary,'numbers': numbers,'checks': checks,'cards': [aspect_card(b,t) for b,t in display],'links': links,'create': {'title':title,'assignee':assignee} if not opened and state != 'ok' and entry['native'] else None}
         if key == 'usage':
             item['about'] = k['actions'].get('about', {})
             if 'events' in k['actions']: item['events'] = k['actions']['events']
@@ -2317,7 +2333,7 @@ def product(slug: str):
     urls['analytics'] = urls['analytics'] or row.get('analytics_url'); urls['repo'] = urls['repo'] or remote_url(entry['native'])
     paths = list(dict.fromkeys([path for path in (m.get('legal') if isinstance(m.get('legal'), list) else []) if isinstance(path, str)] + ['/sitemap.xml','/llms.txt']))
     def query(sql, params): return d1_query(token,config()['products']['feedback']['database_id'],sql,params)
-    def rows(sql, params, prefix): return [dict(label=prefix+str(r['name']),value=r['n']) for r in query(sql,params)]
+    def rows(sql, params, prefix): return [{'label': prefix+str(r['name']),'value': r['n']} for r in query(sql,params)]
     with ThreadPoolExecutor(max_workers=16) as pool:
         home = pool.submit(safely,lambda:http_fetch(p['site']),(None,'',{})) if p['site'] else None
         gatus = pool.submit(safely,gatus_fetch,[]) if config()['products']['gatus']['url'] else None

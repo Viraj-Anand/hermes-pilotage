@@ -10,12 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, projects_db
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import projects_db
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'dashboard'))
 import pilotage_release as release
-from test_pilotage_api import env  # noqa: F401  (isolated Hermes home, settings and API client)
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +80,7 @@ class Project:
         return release.read(self.state, 'example')
 
     def ref(self, name):
-        result = subprocess.run(['git', 'rev-parse', '--verify', name], cwd=self.origin, encoding='utf-8', capture_output=True)
+        result = subprocess.run(['git', 'rev-parse', '--verify', name], cwd=self.origin, encoding='utf-8', capture_output=True, check=False)
         return result.stdout.strip() if result.returncode == 0 else None
 
     def stable(self):
@@ -394,7 +395,7 @@ def test_stable_moved_outside_pilotage_is_contained_and_kept_in_history(project)
     run(project.repo, 'push', 'origin', 'main:refs/heads/stable')
     project.testers()
     project.released(project.commit('0.2.0'))
-    assert [(h['version'], h['sha']) for h in project.read()['history']][0] == ('0.1.0', outside)
+    assert next((h['version'], h['sha']) for h in project.read()['history']) == ('0.1.0', outside)
     release.back(project.state, 'example', '0.1.0')
     assert project.tree(project.stable()) == project.tree(outside)
 
@@ -472,7 +473,7 @@ def test_real_hermes_draft_release_version(tmp_path):
     result = subprocess.run([sys.executable, '-c', code, str(agent), 'pilotage', 'draft', 'example',
                              '--changelog-file', str(changelog), '--try', 'Search', '--commit', sha,
                              '--release-version', '2.3.4'], env=env, cwd=tmp_path,
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, check=False, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'Draft ready: 2.3.4' in result.stdout
     pending = release.read(home / 'plugin-data' / 'pilotage', 'example')['pending']

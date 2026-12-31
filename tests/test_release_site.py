@@ -13,8 +13,18 @@ from threading import Thread
 from types import SimpleNamespace
 
 import pytest
-
-from test_release import Project, api, env, git_identity, load_cli, python, refused, release, run, wait_published, wait_refreshed  # noqa: F401
+from test_release import (  # noqa: F401 (api and git_identity are fixtures)
+    Project,
+    api,
+    git_identity,
+    load_cli,
+    python,
+    refused,
+    release,
+    run,
+    wait_published,
+    wait_refreshed,
+)
 
 SECRET = 'deploy-' + 'secret-value'
 DEPLOY = """import os, shutil, sqlite3, sys, time
@@ -222,7 +232,7 @@ def test_connect_publish_and_survive_a_broken_or_lying_deployment(site, monkeypa
     assert project.stable() == fixed
 
 
-def test_selecting_an_existing_tag_deploys_that_site_version(api, tmp_path, servers):
+def test_selecting_an_existing_tag_deploys_that_site_version(api, tmp_path, servers):  # noqa: F811 (fixture)
     site = make_site(api.project, tmp_path, servers)
     project = site.project
     run(project.repo, 'tag', '-a', 'v1.1.0', '-m', 'version', site.b)
@@ -261,7 +271,7 @@ def test_going_back_keeps_the_database(site):
     assert project.tree(project.stable()) == project.tree(site.a)
 
 
-def test_api_drift_return_once_and_readable_failures(api, servers, tmp_path):
+def test_api_drift_return_once_and_readable_failures(api, servers, tmp_path):  # noqa: F811 (fixture)
     site = make_site(api.project, tmp_path, servers)
     project = site.project
 

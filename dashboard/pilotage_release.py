@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pilotage_lock
@@ -131,8 +131,8 @@ def project_lock(directory, slug, deliverable=None):
 
 def _run(args, cwd, *, check=True, input=None, timeout=120):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1')
-    result = subprocess.run(args, cwd=cwd, input=input, encoding='utf-8', errors='replace', stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=timeout, env=env)
+    result = subprocess.run(args, cwd=cwd, input=input, encoding='utf-8', errors='replace', capture_output=True,
+                            timeout=timeout, env=env, check=False)
     if check and result.returncode:
         # A remote URL may carry a token, and this text reaches the page.
         raise ValueError(re.sub(r'://[^/\s]+@', '://', (result.stderr or result.stdout).strip()) or 'git command failed')
@@ -163,7 +163,7 @@ def unpublished(folder, stable, head, deliverable=None):
             if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*/VERSION', path):
                 raise ValueError('invalid version_file')
             args.extend(['--', str(Path(path).parent)])
-    return [title for title in git(folder, *args).splitlines() if not re.match(r'^\s*wip\b', title, re.I)]
+    return [title for title in git(folder, *args).splitlines() if not re.match(r'^\s*wip\b', title, re.IGNORECASE)]
 
 
 def unpublished_tickets(folder, stable, head, project, deliverable=None):
@@ -177,7 +177,7 @@ def unpublished_tickets(folder, stable, head, project, deliverable=None):
                 raise ValueError('invalid version_file')
             args.extend(['--', str(Path(path).parent)])
     commits = [line.split('\0', 1) for line in git(folder, *args).splitlines()]
-    commits = [(sha, title) for sha, title in commits if not re.match(r'^\s*wip\b', title, re.I)]
+    commits = [(sha, title) for sha, title in commits if not re.match(r'^\s*wip\b', title, re.IGNORECASE)]
     matches = {sha: set() for sha, _ in commits}
     refs = git(folder, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin').splitlines()
     tips = []
@@ -199,8 +199,8 @@ def unpublished_tickets(folder, stable, head, project, deliverable=None):
             yield sha
             sha = parents[sha]
     mainline = set(walk(head_sha))
-    for sha, (_, ticket) in zip(tip_shas, tips):
-        for sha in walk(sha, mainline):
+    for tip, (_, ticket) in zip(tip_shas, tips):
+        for sha in walk(tip, mainline):
             if sha in matches:
                 matches[sha].add(ticket)
     merges = git(folder, 'log', '--merges', '--format=%P%x00%s', f'{stable}..{head}').splitlines()
@@ -224,7 +224,7 @@ def fetch(folder, online=True, deliverable=None):
         if online:
             git(folder, 'fetch', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*')
             head = git(folder, 'ls-remote', '--symref', 'origin', 'HEAD')
-            match = re.search(r'^ref: refs/heads/(.+)\s+HEAD$', head, re.M)
+            match = re.search(r'^ref: refs/heads/(.+)\s+HEAD$', head, re.MULTILINE)
             branch = match.group(1) if match else 'main'
             git(folder, 'remote', 'set-head', 'origin', branch, check=False)
         else:
@@ -266,7 +266,7 @@ def version_at(folder, ref, deliverable=None):
                 raise ValueError('invalid version_file')
             return show(folder, ref, path) or None
     text = show(folder, ref, 'plugin.yaml')
-    match = re.search(r'^version:\s*[\"\']?([^\s\"\']+)', text or '', re.M)
+    match = re.search(r'^version:\s*[\"\']?([^\s\"\']+)', text or '', re.MULTILINE)
     if match:
         return match.group(1)
     text = show(folder, ref, 'package.json')
@@ -484,14 +484,14 @@ def _connect(folder, deliverable=None):
     except ReleaseError:
         missing.append(('test', {}))
     missing.extend(_undeclared(site))
-    deploy = re.compile(r'\b(?:wrangler|vercel|netlify|railway|flyctl|fly|firebase)\b[^#\n]*?(?:\bdeploy\b|\bup\b|--prod\b|\bmigrations\s+apply\b)|\b(?:npm|pnpm|yarn|bun)(?: run)? deploy(?![\w:-])', re.I)
+    deploy = re.compile(r'\b(?:wrangler|vercel|netlify|railway|flyctl|fly|firebase)\b[^#\n]*?(?:\bdeploy\b|\bup\b|--prod\b|\bmigrations\s+apply\b)|\b(?:npm|pnpm|yarn|bun)(?: run)? deploy(?![\w:-])', re.IGNORECASE)
     for name in files:
         if not re.fullmatch(r'\.github/workflows/[^/]+\.ya?ml', name):
             continue
         text = show(folder, head, name) or ''
-        if re.search(r'(?m)^[\"\']?on[\"\']?\s*:.*\bpush\b|^\s+(?:-\s*)?push\s*(?::\s*(?:[\[{#].*)?)?$', text):
-            if any(deploy.search(line) for line in text.splitlines() if not line.lstrip().startswith('#') and not re.search(r'preview|dry-run', line, re.I)):
-                missing.append(('workflow', {'name': name}))
+        if re.search(r'(?m)^[\"\']?on[\"\']?\s*:.*\bpush\b|^\s+(?:-\s*)?push\s*(?::\s*(?:[\[{#].*)?)?$', text) and any(
+                deploy.search(line) for line in text.splitlines() if not line.lstrip().startswith('#') and not re.search(r'preview|dry-run', line, re.IGNORECASE)):
+            missing.append(('workflow', {'name': name}))
     public = online(site['url'], folder) if pilotage_urls.web_url(site.get('url')) else None
     if pilotage_urls.web_url(site.get('url')):
         if not public:
@@ -535,7 +535,7 @@ def set_stage(directory, slug, stage, folder, restore=False, deliverable=None):
 
 def _shell(command, folder, home, extra=None, hide=()):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('HERMES_', 'PILOTAGE_')) and k != 'PYTHONPATH'
-           and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', k, re.I)}
+           and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', k, re.IGNORECASE)}
     env.update(HERMES_HOME=home, GIT_TERMINAL_PROMPT='0')
     env.update(extra or {})
     with tempfile.TemporaryFile(mode='w+t', encoding='utf-8', errors='replace') as output:
@@ -545,7 +545,7 @@ def _shell(command, folder, home, extra=None, hide=()):
             code = process.wait(timeout=1800)
         except subprocess.TimeoutExpired:
             if os.name == 'nt':
-                subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True)
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True, check=False)
             else:
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
@@ -727,7 +727,7 @@ def publish(directory, slug, deliverable=None):
             def finish(s):
                 if not landed and stable and stable != s.get('stable_commit'):
                     s['history'].append({'version': version_at(folder, stable, deliverable) or stable[:7], 'sha': stable, 'at': None, 'changelog': ''})
-                s['history'].append({'version': version, 'sha': sha, 'at': datetime.now(timezone.utc).isoformat(), 'changelog': pending['changelog']})
+                s['history'].append({'version': version, 'sha': sha, 'at': datetime.now(UTC).isoformat(), 'changelog': pending['changelog']})
                 s.update(stable_commit=target, pending=None, last={'kind': 'published'},
                          site={k: site[k] for k in ('url', 'preview_url')} if site is not None else None)
             update(directory, slug, finish)
@@ -785,9 +785,9 @@ def back(directory, slug, version, again=False, *, locked=False, deliverable=Non
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if site is None:
                 raise ReleaseError('stable', str(exc)) from exc
-            key = getattr(exc, 'key', 'stable')
-            return update(directory, slug, lambda s: s.update(returning=None, last={'kind': 'back_failed', 'to': version,
-                          'error': key, 'error_args': getattr(exc, 'params', {}), 'detail': getattr(exc, 'detail', str(exc))}))
+            failed = {'kind': 'back_failed', 'to': version, 'error': getattr(exc, 'key', 'stable'),
+                      'error_args': getattr(exc, 'params', {}), 'detail': getattr(exc, 'detail', str(exc))}
+            return update(directory, slug, lambda s: s.update(returning=None, last=failed))
         def finish(s):
             s['history'] = s['history'][:s['history'].index(previous) + 1]
             s.update(stable_commit=target, returning=None, last={'kind': 'back', 'from': current, 'to': version})

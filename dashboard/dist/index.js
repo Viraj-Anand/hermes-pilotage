@@ -4,6 +4,7 @@
   if (!SDK) return;
   const h = SDK.React.createElement;
   const {useState, useEffect, useCallback} = SDK.hooks;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: refuses addresses that hold them
   const webUrl = u => { try { if (typeof u !== 'string' || /[\s\x00-\x1f\x7f\\]/.test(u)) return null; const x = new URL(u); return (x.protocol === 'http:' || x.protocol === 'https:') && !x.username && !x.password && /^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(u) ? u : null; } catch (e) { return null; } };
   const API = '/api/plugins/pilotage/';
   const I18N = {

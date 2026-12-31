@@ -10,7 +10,42 @@ Install [Hermes Agent](https://hermes-agent.nousresearch.com/docs) 1.1.0 or late
 ~/.hermes/hermes-agent/venv/bin/python -m pytest tests
 ```
 
-If your Hermes installation is elsewhere, use its Python instead. The tests look for the Hermes source at `~/.hermes/hermes-agent`; set `HERMES_AGENT_DIR` if it is elsewhere. Some browser tests need additional Node and browser dependencies and are skipped when their prerequisites are missing; check the test summary.
+If your Hermes installation is elsewhere, use its Python instead. The tests look for the Hermes source at `~/.hermes/hermes-agent`; set `HERMES_AGENT_DIR` if it is elsewhere.
+
+### Browser tests
+
+The rendered checks drive Chromium through Playwright and load real React. They are skipped, with the reason shown by `pytest -rs`, unless all of these are set:
+
+- Node.js on `PATH` (the browser scripts are `.cjs`/`.mjs` files run with `node`).
+- `REACT_ESM_DIR`: a folder holding `react.js` and `react-dom.js` as ES modules (`react-dom.js` is the `react-dom/client` entry; a `jsx-runtime.js` and `theme.js` in the same folder are used when present). If your Hermes install does not ship such a folder, make one from npm with esbuild, using matching React and React DOM versions:
+
+  ```sh
+  mkdir -p /tmp/pilotage-browser-deps/react-esm
+  cd /tmp/pilotage-browser-deps
+  npm init -y >/dev/null
+  npm install react react-dom playwright esbuild
+  printf "export * from 'react';\nimport React from 'react';\nexport default React;\n" > react-entry.js
+  printf "export * from 'react-dom/client';\n" > react-dom-entry.js
+  npx esbuild react-entry.js --bundle --format=esm --outfile=react-esm/react.js
+  npx esbuild react-dom-entry.js --bundle --format=esm --external:react --outfile=react-esm/react-dom.js
+  ```
+
+  Keep `react` external in the second bundle so both files share one React copy.
+- Playwright for Node: either `PW_MODULE` set to the Playwright module (for example `/tmp/pilotage-browser-deps/node_modules/playwright`), or `NODE_PATH` set to a `node_modules` folder that contains `playwright` (for example `/tmp/pilotage-browser-deps/node_modules`). Some scripts also load `esbuild` through `NODE_PATH`, so the folder above covers both.
+- `CHROMIUM`: the Chromium executable to launch. It defaults to `/usr/bin/chromium`; set it when your browser lives elsewhere. Playwright's own downloaded Chromium works too (`npx playwright install chromium` prints where it put it).
+
+A few checks need more, and say so in their skip reason: the indicator checks need `HARNESS` set to the folder holding their harness page, and the feedback/request picker scripts bundle with esbuild from an installed React tree (`REACT_DIR` / `REACT_ROOT` plus `esbuild` on `NODE_PATH`). Screenshot folders (`SHOTS`, `RELEASE_SCREENSHOT_DIR`) are optional and only save pictures.
+
+One complete run, with the dependencies prepared as above:
+
+```sh
+REACT_ESM_DIR=/tmp/pilotage-browser-deps/react-esm \
+NODE_PATH=/tmp/pilotage-browser-deps/node_modules \
+CHROMIUM=/usr/bin/chromium \
+~/.hermes/hermes-agent/venv/bin/python -m pytest -rs tests
+```
+
+With those set, the browser tests run instead of skipping; `-rs` lists any that still skip and why.
 
 Tests use temporary Hermes homes and clear inherited `HERMES_KANBAN_*` variables. Never run experiments against real boards: when creating or changing Kanban tests, use a temporary home and clear all inherited `HERMES_KANBAN_*` variables before accessing a database. Do not rely on `HERMES_HOME` alone to isolate a board.
 

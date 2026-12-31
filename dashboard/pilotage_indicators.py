@@ -15,14 +15,18 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, ExitStack
-from decimal import Decimal
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pilotage_lock
-from pilotage_config import database, home as active_home, profile_name, root_of, shares_profiles
+from pilotage_config import database, profile_name, root_of, shares_profiles
+from pilotage_config import home as active_home
+
+# Bound by plugin_api.py.
+store_path = get_pricing_entry = None
 
 FRESH_S = 600            # a result older than this is recalculated
 RETRY_S = 60             # after a failed calculation
@@ -164,14 +168,14 @@ _prices = {}
 def api_cost(usage, errors):
     """What this usage costs at the public API price, subscription or not; None when a price is unknown."""
     total = Decimal(0)
-    model = re.sub(r'\[1m\]$', '', usage['model'] or '', flags=re.I)
+    model = re.sub(r'\[1m\]$', '', usage['model'] or '', flags=re.IGNORECASE)
     family = model.lower()
     provider = 'anthropic' if family.startswith('claude') else 'openai' if family.startswith('gpt') else usage['billing_provider']
     key = (model, provider)
     if key not in _prices:
         try:
             _prices[key] = get_pricing_entry(model, provider=provider)
-        except Exception:
+        except Exception:  # noqa: BLE001 (any Hermes pricing failure means an unknown price)
             errors.add('pricing')
             return None
     entry = _prices[key]
@@ -477,12 +481,12 @@ def calculate(api, days=7, now=None, home=None, start_date=None, end_date=None):
         cache.commit()
         try:
             stores = list(session_stores(home))
-        except Exception:  # a Hermes without the storage interface
+        except Exception:  # noqa: BLE001 (a Hermes without the storage interface)
             stores = []
             errors.add('sessions')
         for profile, store in stores:
             try:
-                rows, known, usage = retry(lambda: read_sessions(api, profile, store, since, now))
+                rows, known, usage = retry(lambda: read_sessions(api, profile, store, since, now))  # noqa: B023 (called at once)
                 known.update((s['id'], s) for s in rows)
                 for s in rows:
                     s['project'] = session_project(s, known, resolve)
@@ -499,7 +503,7 @@ def calculate(api, days=7, now=None, home=None, start_date=None, end_date=None):
                 all_usage += usage
                 # Earlier card runs need their sessions and usage, not unrelated old chat turns.
                 metric_rows = [s for s in rows if s['ended_at'] is None or s['ended_at'] >= metrics_since]
-                units += retry(lambda: session_units(api, cache, store, metric_rows, events[1], now))
+                units += retry(lambda: session_units(api, cache, store, metric_rows, events[1], now))  # noqa: B023 (called at once)
             except sqlite3.Error:
                 errors.add('sessions')
     for board in api.kb.list_boards(include_archived=False):
@@ -508,7 +512,7 @@ def calculate(api, days=7, now=None, home=None, start_date=None, end_date=None):
         if not path.exists():
             continue
         try:
-            found, closed = retry(lambda: read_board(api, slug, path, projects, card_sessions, usage_of, since, now))
+            found, closed = retry(lambda: read_board(api, slug, path, projects, card_sessions, usage_of, since, now))  # noqa: B023 (called at once)
             units += found
             cards += closed
         except sqlite3.Error:
@@ -539,7 +543,7 @@ def calculate(api, days=7, now=None, home=None, start_date=None, end_date=None):
     names = {p.slug: p.name for p in projects}
     per_project = []
     for slug in {u['project'] for u in current} | {c['project'] for c in shown}:
-        own = lambda items: [i for i in items if i['project'] == slug]
+        own = lambda items: [i for i in items if i['project'] == slug]  # noqa: B023 (called in this turn)
         project_facts = {k: [f for f in v if (f['project'].slug if f['project'] else '') == slug] for k, v in facts.items()}
         figures = values(api, own(units), project_facts, own(cards), None, events, start, end, False, scoped)
         # A question or an approval is recorded per session, not per project.

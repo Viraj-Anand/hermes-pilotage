@@ -1,12 +1,13 @@
 """Desk settings and guarded Hermes configuration writes."""
-import importlib
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dashboard'))
-import plugin_api
+import plugin_api  # noqa: F401 (binds Hermes into the pilotage_* modules, which it reloads: import it first)
+
+# isort: split
 import pilotage_config
 
 

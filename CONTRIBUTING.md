@@ -57,7 +57,19 @@ Write commit messages and pull request titles in English using [Conventional Com
 - `feat: add a dashboard`
 - `fix(api): handle errors`
 
-Pull request titles are checked by CI.
+### Checks on every pull request
+
+CI checks the pull request title, every commit message in it, and the code (`.github/workflows/lint.yml`). Run the same code checks from the repository root, with [uv](https://docs.astral.sh/uv/) and Node.js:
+
+```sh
+uvx ruff@0.17.8 check .
+npx --yes @biomejs/biome@2.6.12 lint .
+```
+
+Only errors fail; Biome's warnings do not. Optional: with [lefthook](https://lefthook.dev) installed, `lefthook install` runs these checks when you commit and push.
+
+### Steps
+
 
 1. Keep changes generic: owner-specific behavior belongs in configuration or outside the plugin, not in defaults, fixtures or documentation. Use fictional data and do not include credentials or private board content.
 2. Add or update tests for behavior changes and run the suite. Describe any skipped checks in the pull request.

@@ -62,7 +62,7 @@ def server():
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    yield 'http://127.0.0.1:%d' % httpd.server_port
+    yield f'http://127.0.0.1:{httpd.server_port}'
     httpd.shutdown()
     thread.join()
     httpd.server_close()
@@ -93,7 +93,7 @@ def test_authenticated_open_refuses_redirect(server, monkeypatch):
     def local_open(handler, req):
         requests.append(req.full_url)
         return handler.do_open(urls.http.client.HTTPConnection, req)
-    monkeypatch.setattr(urls.urllib.request, 'getproxies', lambda: {})
+    monkeypatch.setattr(urls.urllib.request, 'getproxies', dict)
     monkeypatch.setattr(urls.urllib.request.HTTPSHandler, 'https_open', local_open)
     req = urls.urllib.request.Request(origin + '/redirect/' + origin + '/next')
     with pytest.raises(urls.urllib.error.HTTPError) as error:
@@ -113,7 +113,7 @@ def test_fetch_refuses_redirect(server, monkeypatch, target):
         calls.append(address[0])
         return original(address, *args, **kwargs)
     monkeypatch.setattr(socket, 'create_connection', record)
-    with pytest.raises(Exception):
+    with pytest.raises((OSError, ValueError)):
         urls.fetch(server + '/redirect/' + target)
     assert calls == ['127.0.0.1']
 
@@ -136,7 +136,7 @@ def test_https_handler_passes_only_stdlib_arguments(monkeypatch):
 def test_fetch_allow_private_refuses_file(server):
     with pytest.raises(ValueError):
         urls.fetch('file:///etc/passwd', allow_private=True)
-    with pytest.raises(Exception):
+    with pytest.raises((OSError, ValueError)):
         urls.fetch(server + '/redirect/file:///etc/passwd', allow_private=True)
 
 

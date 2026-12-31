@@ -1,5 +1,6 @@
 """Read Pilotage settings without exposing credentials; re-read whenever the file changes."""
 from copy import deepcopy
+from datetime import time
 import math
 import os
 import re
@@ -113,6 +114,11 @@ def _merge(default, supplied, warnings, prefix=''):
                 result[key] = value
             else:
                 warnings.append(f'{name}: expected a number')
+        elif name == 'queue.stale_hours':
+            if (type(value) is int or (type(value) is float and math.isfinite(value))) and value > 0:
+                result[key] = value
+            else:
+                warnings.append(f'{name}: expected a positive finite number')
         elif isinstance(original, dict):
             if not original and isinstance(value, dict):
                 if all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
@@ -205,6 +211,15 @@ def _read(path):
         raw = {}
         warnings.append('Unable to read configuration')
     config = _merge(DEFAULTS, raw if raw is not None else {}, warnings)
+    slots = config['communications']['slots']
+    for channel, value in slots.items():
+        try:
+            if time.fromisoformat(value).tzinfo is None:
+                continue
+        except ValueError:
+            pass
+        slots[channel] = DEFAULTS['communications']['slots'][channel]
+        warnings.append(f'communications.slots.{channel}: expected a local time without a timezone')
     if (isinstance(raw, dict) and 'share_profiles' in raw and path.parent.parent.name == 'profiles'
             and not os.environ.get('PILOTAGE_CONFIG')):
         warnings.append("share_profiles: only read from the Hermes root's pilotage.yaml")

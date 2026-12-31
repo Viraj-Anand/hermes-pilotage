@@ -24,13 +24,12 @@ The rendered checks drive Chromium through Playwright and load real React. They 
   cd /tmp/pilotage-browser-deps
   npm init -y >/dev/null
   npm install react react-dom playwright esbuild
-  printf "export * from 'react';\nimport React from 'react';\nexport default React;\n" > react-entry.js
-  printf "export * from 'react-dom/client';\n" > react-dom-entry.js
-  npx esbuild react-entry.js --bundle --format=esm --outfile=react-esm/react.js
-  npx esbuild react-dom-entry.js --bundle --format=esm --external:react --outfile=react-esm/react-dom.js
+  node -p "\`import React from 'react'; export default React; export const {\${Object.keys(require('react'))}} = React; export {createRoot} from 'react-dom/client';\`" > entry.js
+  npx esbuild entry.js --bundle --format=esm --outfile=react-esm/react.js
+  echo "export {createRoot} from './react.js';" > react-esm/react-dom.js
   ```
 
-  Keep `react` external in the second bundle so both files share one React copy.
+  React names its exports at run time, so the entry lists them; the second file reuses the first so both share one React copy.
 - Playwright for Node: either `PW_MODULE` set to the Playwright module (for example `/tmp/pilotage-browser-deps/node_modules/playwright`), or `NODE_PATH` set to a `node_modules` folder that contains `playwright` (for example `/tmp/pilotage-browser-deps/node_modules`). Some scripts also load `esbuild` through `NODE_PATH`, so the folder above covers both.
 - `CHROMIUM`: the Chromium executable to launch. It defaults to `/usr/bin/chromium`; set it when your browser lives elsewhere. Playwright's own downloaded Chromium works too (`npx playwright install chromium` prints where it put it).
 
@@ -46,6 +45,8 @@ CHROMIUM=/usr/bin/chromium \
 ```
 
 With those set, the browser tests run instead of skipping; `-rs` lists any that still skip and why.
+
+Every pull request runs the whole suite, browser tests included, on GitHub (`.github/workflows/tests.yml`).
 
 Tests use temporary Hermes homes and clear inherited `HERMES_KANBAN_*` variables. Never run experiments against real boards: when creating or changing Kanban tests, use a temporary home and clear all inherited `HERMES_KANBAN_*` variables before accessing a database. Do not rely on `HERMES_HOME` alone to isolate a board.
 

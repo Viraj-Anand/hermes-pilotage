@@ -51,6 +51,13 @@ Tests use temporary Hermes homes and clear inherited `HERMES_KANBAN_*` variables
 
 ## Submit a change
 
+Write commit messages and pull request titles in English using [Conventional Commits](https://www.conventionalcommits.org/): `type(scope)!: description`. The scope and `!` (for breaking changes) are optional. Use a non-empty description. For example:
+
+- `feat: add a dashboard`
+- `fix(api): handle errors`
+
+Pull request titles are checked by CI.
+
 1. Keep changes generic: owner-specific behavior belongs in configuration or outside the plugin, not in defaults, fixtures or documentation. Use fictional data and do not include credentials or private board content.
 2. Add or update tests for behavior changes and run the suite. Describe any skipped checks in the pull request.
 3. Open a pull request describing the change, why it is needed and how you tested it. Include screenshots for visible changes when useful.
